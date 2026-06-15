@@ -1,0 +1,11 @@
+# 光伏板红外热斑分割数据集配置
+path: .
+train: images/train
+val: images/val
+
+# 类别
+names:
+  0: hotspot
+
+# 类别数
+nc: 1

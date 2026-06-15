@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Jupyter
+.ipynb_checkpoints/
+
+# ML models (large files)
+*.onnx
+*.engine
+*.xml
+*.bin
+
+# Runs output
+runs/segment/predict*/
+runs/segment/predict*/
+runs/detect/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env files
+.env
