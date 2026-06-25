@@ -28,6 +28,11 @@ labels/
 dataset_defense/images/
 dataset_defense/labels/
 
+# IEEE paper template
+IEEE-conference-template-062824.zip
+IEEE-conference-template-062824/
+IEEE_conference_template_062824.pdf
+
 # ML models (large files)
 *.onnx
 *.engine

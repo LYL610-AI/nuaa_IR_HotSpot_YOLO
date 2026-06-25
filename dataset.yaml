@@ -1,5 +1,5 @@
 # 光伏板红外热斑分割数据集配置
-path: .
+path: D:\rb-seg
 train: images/train
 val: images/val
 

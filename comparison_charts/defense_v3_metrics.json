@@ -1,0 +1,8 @@
+{
+  "stage1_box_mAP50": 0.7045,
+  "stage2_box_mAP50": 0.6379,
+  "final_box_mAP50_defense_val": 0.5551,
+  "final_box_mAP50_original_val": 0.638,
+  "final_seg_mAP50_defense_val": 0.5831,
+  "final_seg_mAP50_original_val": 0.6323
+}
