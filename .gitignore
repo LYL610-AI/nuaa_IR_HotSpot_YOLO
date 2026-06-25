@@ -22,6 +22,12 @@ env/
 # Jupyter
 .ipynb_checkpoints/
 
+# Dataset images and labels
+images/
+labels/
+dataset_defense/images/
+dataset_defense/labels/
+
 # ML models (large files)
 *.onnx
 *.engine

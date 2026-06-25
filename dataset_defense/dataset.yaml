@@ -1,0 +1,6 @@
+path: D:\rb-seg\dataset_defense
+train: images/train
+val: images/val
+names:
+  0: hotspot
+nc: 1

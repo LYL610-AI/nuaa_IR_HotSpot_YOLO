@@ -4,213 +4,212 @@
 
 ## ✨ 核心特性
 
-- **🛡️ 三层抗干扰管线**：自适应温度归一化 + 多尺度 CLAHE + 高斯去噪，有效抑制不同时段/天气/飞行高度带来的环境噪声
-- **📦 轻量化边缘部署**：YOLO11n-seg 骨干 + EMA 注意力，参数量 ~3M，模型大小 <8MB，支持 ONNX/TensorRT/OpenVINO 导出
-- **🎯 小目标优化**：Focal Loss + Dice Loss 组合损失、红外专项数据增强、知识蒸馏，专为热斑极小目标（平均占图 0.01%）优化
-- **🌐 零代码 Web UI**：Gradio 可视化界面，支持多模型对比、防御开关、推理耗时显示
+- **🛡️ 全局 Z-Score + CLAHE 抗干扰管线**：全数据集统一 μ/σ 归一化 + 多尺度 CLAHE 对比度增强，保留跨图温度差异的同时抑制环境噪声
+- **📦 轻量化边缘部署**：YOLO11n-seg 骨干 (2.84M 参数, 5.9MB)，支持 ONNX/TensorRT/OpenVINO 导出
+- **🎯 小目标优化**：红外专项数据增强（温度漂移/Mosaic/CopyPaste/MixUp），专为热斑极小目标优化（平均占图 0.01%）
+- **🔬 两阶段防御训练**：预处理域训练 → 原始域微调，学习跨域不变特征
+- **🌐 零代码 Web UI**：Gradio 可视化界面，单模型检测 + 双模型并排对比 + 训练指标展示
 
 ## 📁 项目结构
 
 ```
 rb-seg/
-├── README.md                            # 本文件
-├── 设计要求.txt                          # 课题设计要求
-├── dataset.yaml                         # 数据集配置
-├── best.pt                              # 已训练的 YOLO11s-seg 模型 (10M)
-├── app.py                               # Gradio Web UI v2.0
-├── train.py                             # 训练脚本 (EMA注入 + 知识蒸馏)
-├── evaluate.py                          # 评估对比脚本 (含鲁棒性测试)
-├── export.py                            # ONNX / TensorRT / OpenVINO 导出
-├── augment.py                           # 红外专项数据增强模块
-├── models/
-│   └── yolo11n_ema_p2.yaml             # 改进模型结构定义 (P2头 + BiFPN)
-├── utils/
-│   ├── preprocess.py                    # 三层抗干扰预处理管线
-│   ├── attention.py                     # EMA & CBAM 注意力模块
-│   └── loss.py                          # Focal / Dice / Distillation 损失
-├── images/
-│   ├── train/                           # 训练集 (88张, 1280×1280)
-│   ├── val/                             # 验证集 (12张, 1280×1280)
-│   ├── val2/                            # 额外测试 (10张)
-│   └── val3/                            # 裁剪测试 (4张)
-├── labels/
-│   ├── train/                           # 训练标注 (88个YOLO分割txt)
-│   └── val/                             # 验证标注 (12个YOLO分割txt)
-└── runs/segment/                        # 历史推理输出
-    ├── predict/
-    ├── predict2/
-    ├── predict3/
-    ├── predict4/
-    ├── predict5/
-    └── predict6/
-```
-
-## 🔧 环境要求
-
-- Python 3.10+
-- PyTorch 2.0+
-- CUDA 12.0+ (GPU 训练推荐)
-- ultralytics >= 8.3
-
-```bash
-pip install ultralytics gradio opencv-python numpy torch
-# 可选: TensorRT 导出
-pip install tensorrt onnx onnxsim
-# 可选: OpenVINO 导出
-pip install openvino
+├── app.py                      # Gradio Web UI（自动加载全局 Z-Score 统计量）
+├── best.pt                     # 原始基准 — YOLO11s-seg (19.7MB)
+├── best_improved.pt            # 模型优化 — YOLO11n-seg (5.9MB) ★推荐
+├── dataset.yaml                # 原始数据集配置
+├── images/                     # 原始红外图像 (train=88, val=12, val2=10, val3=4)
+├── labels/                     # 原始分割标注 (train=88, val=12)
+├── dataset_defense/            # 全局 Z-Score + CLAHE 预处理数据集
+│   ├── global_stats.json       #   全局 μ/σ 统计量（推理时复用）
+│   ├── images/  (train=88, val=12, val2=10, val3=4)
+│   ├── labels/  (train=88, val=12; val2/val3 仅推理无标注)
+│   └── dataset.yaml
+├── utils/                      # 核心模块
+│   ├── preprocess.py           #   全局 Z-Score + CLAHE 管线
+│   ├── attention.py            #   EMA & CBAM 注意力模块
+│   └── loss.py                 #   Focal / Dice / Distillation 损失函数
+├── training/                   # 训练 · 评估 · 导出 · 预处理
+│   ├── yolo11n-seg.pt          #   YOLO11n-seg COCO 预训练权重
+│   ├── train.py                #   改进模型训练脚本
+│   ├── train_defense_v3.py     #   防御模型 v3 训练（两阶段）
+│   ├── preprocess_dataset.py   #   批量预处理 → dataset_defense/（train/val/val2/val3）
+│   ├── eval_and_chart.py       #   模型评估 + 图表生成
+│   ├── evaluate.py             #   鲁棒性测试
+│   ├── augment.py              #   红外专项数据增强模块
+│   ├── export.py               #   ONNX / TensorRT / OpenVINO 导出
+│   └── models/                 #   自定义模型结构 (yaml)
+├── comparison_charts/          # 对比图表 + JSON
+└── runs/segment/
+    └── train_improved/         # 改进模型训练产出
 ```
 
 ## 🚀 快速开始
 
-### 1. 启动 Web UI（开箱即用）
+### 环境安装
+
+```bash
+pip install ultralytics gradio opencv-python numpy torch matplotlib
+# 可选: 模型导出
+pip install tensorrt onnx onnxsim openvino
+```
+
+### 启动 Web UI
 
 ```bash
 python app.py
 ```
 
-浏览器访问 `http://127.0.0.1:7860`，上传红外图像即可检测。
+浏览器访问 `http://127.0.0.1:7860`，提供三个标签页：
 
-**UI 功能**：
-- 模型切换：旧 best.pt / 新改进模型 / ONNX 模型
-- 防御开关：温度归一化、多尺度 CLAHE、高斯去噪独立控制
-- 置信度阈值：0.1 ~ 0.9 可调
-- 实时显示推理耗时和检测结果
+| 标签页 | 功能 |
+|--------|------|
+| 🎯 智能巡检工作台 | 单模型检测 + 防御开关 + 置信度调节 |
+| 📊 模型效果对比 | 同一张图两模型并排对比 |
+| 🖥️ 系统信息 | 指标对比表 + 训练曲线 + PR/F1 + 混淆矩阵 + 可视化 |
 
-### 2. 训练改进模型
-
-```bash
-python train.py
-```
-
-自动下载 YOLO11n-seg 预训练权重，注入 EMA 注意力，使用红外专项增强训练 300 epoch。训练完成后生成 `best_improved.pt`。
-
-**训练参数**：
-| 项目 | 值 |
-|------|-----|
-| 基础模型 | YOLO11n-seg |
-| 输入尺寸 | 1280×1280 |
-| Batch Size | 4 |
-| Epochs | 300 |
-| 优化器 | AdamW (lr=0.001) |
-| 调度器 | Cosine Annealing + Warmup |
-| 早停 | 50 epochs |
-| 增强 | Mosaic + MixUp + CopyPaste + 红外专项 |
-
-### 3. 评估对比
+### 训练
 
 ```bash
-python evaluate.py
+# 改进模型（原始图训练）
+python training/train.py
+
+# 防御模型 v3（两阶段：预处理图 → 原始图微调）
+python training/preprocess_dataset.py   # 先生成预处理数据集
+python training/train_defense_v3.py     # 两阶段训练
 ```
 
-输出内容：
-- 新旧模型参数量、模型大小、GFLOPs 对比
-- Box mAP@0.5 / mAP@0.5:0.95
-- Seg mAP@0.5 / mAP@0.5:0.95
-- Precision / Recall / F1
-- 推理速度 (FPS / ms)
-- 鲁棒性测试（噪声、亮度、模糊、分辨率变化）
-
-### 4. 导出部署
+### 评估
 
 ```bash
-# ONNX (通用边缘端)
-python export.py --format onnx --imgsz 1280 --fp16
-
-# TensorRT (NVIDIA Jetson / GPU 边缘设备)
-python export.py --format engine --imgsz 1280 --fp16
-
-# OpenVINO (Intel 边缘设备)
-python export.py --format openvino --imgsz 1280 --fp16
+python training/eval_and_chart.py
 ```
+
+### 模型导出
+
+```bash
+cd training
+python export.py --format onnx --fp16      # ONNX 通用边缘端
+python export.py --format engine --fp16    # TensorRT (Jetson)
+python export.py --format openvino --fp16  # OpenVINO (Intel)
+```
+
+---
 
 ## 🏗️ 技术架构
 
 ```
-输入红外图像
+输入红外图像 (1280×1280)
     │
     ▼
-┌─────────────────────────┐
-│   抗干扰预处理管线        │
-│   ├─ Z-Score 温度归一化   │  消除不同时间/天气的温度偏差
-│   ├─ 多尺度 CLAHE        │  3×3 clipLimit/tileSize 组合
-│   └─ 高斯滤波去噪        │  抑制传感器高频噪点
-└──────────┬──────────────┘
-           ▼
-┌─────────────────────────┐
-│   YOLO11n-seg + EMA      │
-│   ├─ Backbone: YOLO11n   │  ~2.6M 参数
-│   ├─ Attention: EMA      │  跨维度交互, ~0.02M 额外参数
-│   ├─ Neck: PANet         │  多尺度特征融合
-│   └─ Head: P3/P4/P5      │  分割检测头
-└──────────┬──────────────┘
-           ▼
-┌─────────────────────────┐
-│   分割掩码输出            │
-│   └─ 多边形定位热斑区域   │  置信度 + 掩码轮廓
-└─────────────────────────┘
+┌─────────────────────────────────┐
+│  抗干扰预处理管线（推理时可选）    │
+│  ├─ 全局 Z-Score 温度归一化      │  全数据集统一 μ/σ，保留跨图温度差异
+│  └─ 多尺度 CLAHE (9种组合中值)    │  增强局部对比度
+└──────────────┬──────────────────┘
+               ▼
+┌─────────────────────────────────┐
+│  YOLO11n-seg 检测分割网络        │
+│  ├─ Backbone: 2.84M params      │  轻量骨干
+│  ├─ Neck: PANet                 │  多尺度特征融合
+│  └─ Head: P3/P4/P5 分割检测头    │  掩码 + 检测框
+└──────────────┬──────────────────┘
+               ▼
+┌─────────────────────────────────┐
+│  输出: 分割掩码 + 检测框 + 置信度  │
+│  └─ 多边形定位热斑区域            │
+└─────────────────────────────────┘
 ```
 
-### 抗干扰设计
+### 抗干扰管线详解
 
-| 技术 | 作用 | 对抗场景 |
-|------|------|---------|
-| Z-Score 归一化 | `(pixel - mean) / std` 逐图计算 | 不同时段/天气的全局温度偏移 |
-| 多尺度 CLAHE | 9种 clipLimit×tileSize 组合取中值 | 局部对比度不均、大/小热斑差异 |
-| 高斯滤波 | 3×3 核轻量平滑 | 传感器噪声、不同飞行高度 |
-| 红外增强 | 温度漂移 ±15、缩放 0.8-1.2×、噪声注入 | 训练时扩充环境多样性 |
+| 步骤 | 算法 | 参数 | 对抗场景 |
+|------|------|------|---------|
+| **全局温度归一化** | 全训练集统一 Z-Score：`(pixel - μ_global) / σ_global`，映射到 [0,255] | `μ=130.45, σ=46.31, clip ±2σ → ×63.75` | 不同时段/天气的全局温度偏移，**保留跨图温度差异** |
+| **对比度增强** | 多尺度 CLAHE，9 种 `clipLimit×tileSize` 取中值 | `clip=[1.0,1.5,2.0]` × `tile=[4,8,16]` | 局部对比度不均、大/小热斑差异 |
 
-### 损失函数
+> **设计决策**：
+> 
+> - **逐图 Z-Score → 全局 Z-Score** — 逐图归一化会将每张图拉伸到相同范围，丢失"含热斑的图整体偏亮"这个跨图信号。全局 μ/σ 保留了各图之间的真实温度差异
 
-| 损失 | 权重 | 作用 |
-|------|------|------|
-| BCE Loss | 0.3 | 像素级二分类 |
-| Focal Loss (γ=2.0) | 0.4 | 聚焦难分像素（热斑边缘） |
-| Dice Loss | 0.3 | 区域重叠优化 |
+### 训练增强策略
+
+| 增强方式 | 参数 | 模拟场景 |
+|---------|------|---------|
+| 亮度抖动 | `hsv_v=0.15` | 不同时段温度漂移 |
+| 大范围缩放 | `scale=0.5` | 不同飞行高度 |
+| 大角度旋转 | `degrees=90` | 不同航向角 |
+| Mosaic | `p=0.6 (改进) / 0.3 (防御)` | 多尺度小目标拼合 |
+| Copy-Paste | `p=0.15` | 扩充稀缺故障样本 |
+| MixUp | `p=0.15` | 提升泛化能力 |
+| 随机擦除 | `p=0.1` | 模拟部分遮挡 |
+| 色相/饱和度 | `hsv_h=0, hsv_s=0` | 红外无色彩，关闭无效增强 |
+
+> **防御模型 Mosaic=0.3**：全局 Z-Score 归一化后，Mosaic 拼接 4 张独立归一化的图会在拼接边界产生像素统计不一致。降低 Mosaic 概率缓解此问题。
+
+### 防御模型训练策略 (v3)
+
+```
+Stage 1: 预处理数据集 (全局 Z-Score + CLAHE)
+    ├─ epochs=100, lr=0.001, mosaic=0.3
+    └─ 输出: best_defense_v3_stage1.pt
+
+Stage 2: 原始数据集微调
+    ├─ epochs=30, lr=0.0001, mosaic=0.3
+    └─ 输出: best_defense_v3.pt  ← 最终模型
+```
+
+---
+
+## 📊 模型对比
+
+三种方案各有自己的推理范式——**每个模型都应在其设计域内评估**：
+
+| 方案 | 推理管线 | 说明 |
+|------|---------|------|
+| **原始基准** | 原始图 → YOLO11s-seg | 标准流程 |
+| **模型优化** | 原始图 → YOLO11n-seg | 标准流程 ★ |
+| **防御训练 v3** | 原始图 → **全局 Z-Score + CLAHE** → YOLO11n-seg | 必须先预处理再推理 |
+
+> ⚠️ 防御模型必须搭配预处理使用，正如训练时一样。不预处理相当于让它看从未见过的数据分布。
+>
+> 评估设备：RTX 4060 8GB | 图像尺寸：1280×1280 | 置信度阈值：0.25
+
+### 模型规格
+
+| 指标 | 原始基准 | 模型优化 | 防御训练 v3 |
+|------|:---:|:---:|:---:|
+| 架构 | YOLO11s-seg | YOLO11n-seg | YOLO11n-seg |
+| 参数量 | 10.08M | **2.84M** ↓72% | **2.84M** ↓72% |
+| 模型大小 | 19.7 MB | **5.9 MB** ↓70% | ~6.0 MB |
+| 推理延迟 | 27.2 ms | 11.8 ms | ~12 ms + 预处理 ~10ms |
+| FPS | 36.8 | **85.0** | ~45 (含预处理) |
+
+### 验证集精度（域内评估）
+
+| 指标 | 原始基准 (原始图) | 模型优化 (原始图) | 防御训练 v3 (预处理图) |
+|------|:---:|:---:|:---:|
+| Box mAP@0.5 | **0.840** | 0.777 | *(训练后更新)* |
+| Box mAP@0.5:0.95 | **0.396** | 0.362 | *(训练后更新)* |
+| Seg mAP@0.5 | **0.824** | 0.729 | *(训练后更新)* |
+| Seg mAP@0.5:0.95 | **0.368** | 0.291 | *(训练后更新)* |
+
+
+
+---
 
 ## 📊 数据集
 
 - **来源**：真实光伏电站无人机红外巡检成像
 - **格式**：YOLO 分割格式 (`class_id x1 y1 x2 y2 ...`)
-- **类别**：单类别 `hotspot`（热斑故障）
+- **类别**：单类别 `hotspot`
 - **图像尺寸**：1280×1280 像素
 
-| 集合 | 图像数 | 标注数 | 每图平均实例数 |
-|------|--------|--------|---------------|
-| 训练集 | 88 | 88 | 5.94 |
-| 验证集 | 12 | 12 | 8.25 |
+| 集合 | 图像数 | 总实例数 | 每图平均实例 |
+|------|:---:|:---:|:---:|
+| 训练集 (train) | 88 | ~523 | 5.94 |
+| 验证集 (val) | 12 | 99 | 8.25 |
 | 测试集 (val2) | 10 | — | — |
 | 测试集 (val3) | 4 | — | — |
 
-**目标特点**：热斑实例极小，平均占图面积仅 **0.012%**，80% 的多边形为 4-5 个顶点。
-
-## 🎮 命令行参考
-
-```bash
-# 训练
-python train.py
-
-# 评估
-python evaluate.py
-
-# 导出所有格式
-python export.py --format onnx engine openvino
-
-# 仅导出 ONNX
-python export.py --format onnx --imgsz 640 --fp16
-
-# 使用自定义模型评估
-python evaluate.py  # 自动检测 best_improved.pt 是否存在
-```
-
-## 📝 设计依据
-
-本系统针对「增强抗干扰能力 + 优化模型大小 + 提升温度异常识别精度」三个目标设计：
-
-- **EMA 注意力**：2024-2025 年红外小目标检测论文中一致表现最佳，参数量几乎为零
-- **Focal Loss**：专为极度不平衡的正负样本设计（热斑像素远少于背景像素）
-- **知识蒸馏**：利用已有 best.pt (YOLO11s-seg) 作为教师模型指导轻量学生模型训练
-- **红外专项增强**：模拟不同时段温度漂移、传感器噪声、飞行高度变化，提升域泛化能力
-
-## 📄 License
-
-本项目的训练数据来自真实光伏电站红外巡检成像，仅供科研学习使用。
+**难点**：热斑实例极小，平均占图面积仅 **0.012%**，最小仅 0.0007%。

@@ -1,8 +1,8 @@
 """
-光伏巡检系统 Pro v2.0
-- 支持多模型选择（旧 best.pt / 新版改进模型）
-- 三层抗干扰预处理管线（温度归一化 + 多尺度 CLAHE + 去噪）
-- 推理耗时统计
+光伏巡检系统 Pro v2.1
+- 智能巡检工作台：单模型检测 + 全局 Z-Score + CLAHE 防御
+- 模型效果对比：同一图像两模型并排对比（无预处理）
+- 系统信息：指标表格 + 训练曲线图
 """
 
 import os
@@ -15,152 +15,200 @@ from ultralytics import YOLO
 import cv2
 import numpy as np
 
-# 添加 utils 到路径
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from utils.preprocess import apply_robust_defense_array
+from utils.preprocess import apply_robust_defense_array, load_global_stats
 
 # ============================================================
-# 模型管理
+# 加载全局 Z-Score 统计量（推理时与训练保持一致）
+# ============================================================
+STATS_PATH = "dataset_defense/global_stats.json"
+if os.path.exists(STATS_PATH):
+    load_global_stats(STATS_PATH)
+    print(f"[OK] Global Z-Score stats loaded from {STATS_PATH}")
+else:
+    print(f"[WARN] {STATS_PATH} not found, fallback to per-image Z-Score")
+
+# ============================================================
+# 模型指标
+# ============================================================
+
+MODEL_BENCHMARK = {
+    "best.pt (YOLO11s-seg 原版)": {
+        "params": "10.1M", "size": "20.7 MB", "gflops": "33.1",
+        "box_mAP50": "—", "seg_mAP50": "—",
+    },
+    "best_improved.pt (YOLO11n-seg 改进)": {
+        "params": "2.83M", "size": "6.2 MB", "gflops": "9.6",
+        "box_mAP50": "77.7%", "seg_mAP50": "72.9%",
+        "box_mAP50_95": "36.2%", "seg_mAP50_95": "29.1%",
+    },
+}
+
+# ============================================================
+# 模型加载
 # ============================================================
 
 MODEL_REGISTRY = {}
 
 def load_models():
-    """加载所有可用模型。"""
     global MODEL_REGISTRY
-
-    # 始终加载旧模型
-    if os.path.exists("best.pt"):
-        try:
-            MODEL_REGISTRY["best.pt (YOLO11s-seg)"] = {
-                "model": YOLO("best.pt"),
-                "type": "YOLO11s-seg (10M params)",
-                "path": "best.pt",
-            }
-        except Exception as e:
-            print(f"best.pt 加载失败: {e}")
-
-    # 尝试加载改进模型
-    if os.path.exists("best_improved.pt"):
-        try:
-            MODEL_REGISTRY["best_improved.pt (改进版 轻量)"] = {
-                "model": YOLO("best_improved.pt"),
-                "type": "YOLO11n-seg-EMA (3M params, 带注意力+P2)",
-                "path": "best_improved.pt",
-            }
-        except Exception as e:
-            print(f"best_improved.pt 加载失败: {e}")
-
-    # 同时检查 onnx 模型
-    if os.path.exists("best_improved.onnx"):
-        try:
-            MODEL_REGISTRY["best_improved.onnx (ONNX)"] = {
-                "model": YOLO("best_improved.onnx"),
-                "type": "ONNX 导出 (边缘端优化)",
-                "path": "best_improved.onnx",
-            }
-        except Exception as e:
-            print(f"ONNX 模型加载失败: {e}")
-
+    for path, name in [
+        ("best.pt", "best.pt (YOLO11s-seg 原版)"),
+        ("best_improved.pt", "best_improved.pt (YOLO11n-seg 改进)"),
+    ]:
+        if os.path.exists(path):
+            try:
+                MODEL_REGISTRY[name] = {"model": YOLO(path), "path": path}
+                print(f"✓ {name} ({os.path.getsize(path)/1e6:.1f} MB)")
+            except Exception as e:
+                print(f"✗ {name}: {e}")
 
 load_models()
-if not MODEL_REGISTRY:
-    print("⚠️ 未找到任何可用模型！请确保 best.pt 存在，或运行 train.py 训练新模型。")
-
+assert MODEL_REGISTRY, "未找到任何可用模型！"
 
 # ============================================================
-# 核心检测逻辑
+# Tab 1: 单模型检测（支持预处理）
 # ============================================================
 
-def detect_fault(image, conf_threshold, model_name, enable_defense,
-                 enable_temp_norm, enable_clahe, enable_denoise):
-    """
-    核心检测函数。
-    """
+def detect_single(image, conf_threshold, model_name, enable_defense,
+                  enable_temp_norm, enable_clahe, enable_denoise):
     if image is None:
         return None, "⚠️ 请先上传无人机巡检图像。"
-
     if model_name not in MODEL_REGISTRY:
-        return None, f"⚠️ 模型 {model_name} 未加载。"
+        return None, f"⚠️ 模型 '{model_name}' 未加载。"
 
-    model_entry = MODEL_REGISTRY[model_name]
-    model = model_entry["model"]
-    model_type = model_entry["type"]
-
+    model = MODEL_REGISTRY[model_name]["model"]
+    benchmark = MODEL_BENCHMARK.get(model_name, {})
     start_time = time.time()
 
-    # 图像预处理
     if enable_defense:
         img_array = cv2.imread(image)
-        if img_array is None:
-            return None, "⚠️ 无法读取图像文件。"
         img_array = apply_robust_defense_array(
             img_array,
             enable_temp_norm=enable_temp_norm,
             enable_clahe=enable_clahe,
             enable_denoise=enable_denoise,
         )
-        temp_path = "temp_robust_defense.jpg"
-        cv2.imwrite(temp_path, img_array)
-        process_path = temp_path
+        cv2.imwrite("temp_defense.jpg", img_array)
+        process_path = "temp_defense.jpg"
     else:
         process_path = image
 
-    # 推理
     results = model.predict(source=process_path, conf=conf_threshold, verbose=False)
     result = results[0]
+    t_ms = (time.time() - start_time) * 1000
 
-    inference_time = (time.time() - start_time) * 1000  # ms
+    annotated = cv2.cvtColor(result.plot(), cv2.COLOR_BGR2RGB)
+    num = len(result.boxes) if result.boxes is not None else 0
 
-    # 可视化
-    annotated_img = result.plot()
-    annotated_img_rgb = cv2.cvtColor(annotated_img, cv2.COLOR_BGR2RGB)
-
-    # 生成报告
-    num_faults = len(result.boxes) if result.boxes is not None else 0
-    defense_status = []
+    defense_parts = []
     if enable_defense:
-        if enable_temp_norm:
-            defense_status.append("温度归一化 ✓")
-        if enable_clahe:
-            defense_status.append("多尺度 CLAHE ✓")
-        if enable_denoise:
-            defense_status.append("高斯去噪 ✓")
-    defense_str = ", ".join(defense_status) if defense_status else "未启用"
+        if enable_temp_norm: defense_parts.append("温度归一化")
+        if enable_clahe: defense_parts.append("多尺度CLAHE")
+        if enable_denoise: defense_parts.append("高斯去噪")
+    defense_str = " + ".join(defense_parts) if defense_parts else "未启用"
 
-    if num_faults == 0:
+    if num == 0:
         report = (
-            f"✅ 正常 — 未发现热斑故障。\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"⚙️ 推理引擎: {model_type}\n"
-            f"⏱️ 推理耗时: {inference_time:.0f} ms\n"
-            f"🛡️ 抗干扰防御: {defense_str}\n"
-            f"🎯 置信度阈值: {conf_threshold}"
+            f"✅ 正常 — 未发现热斑故障\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"⚙️ {model_name}\n"
+            f"📦 参数: {benchmark.get('params','?')} | 模型: {benchmark.get('size','?')}\n"
+            f"⏱️ 推理: {t_ms:.0f} ms | 🛡️ 防御: {defense_str}\n"
+            f"🎯 阈值: {conf_threshold}"
         )
     else:
+        confs = result.boxes.conf.cpu().numpy() if result.boxes.conf is not None else []
+        avg_conf = np.mean(confs) * 100 if len(confs) > 0 else 0
         report = (
-            f"🚨 告警 — 发现 {num_faults} 处热斑故障区域！\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"⚙️ 推理引擎: {model_type}\n"
-            f"⏱️ 推理耗时: {inference_time:.0f} ms\n"
-            f"🛡️ 抗干扰防御: {defense_str}\n"
-            f"🎯 置信度阈值: {conf_threshold}"
+            f"🚨 告警 — 发现 {num} 处热斑故障区域\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"⚙️ {model_name}\n"
+            f"📦 参数: {benchmark.get('params','?')} | 模型: {benchmark.get('size','?')}\n"
+            f"📊 平均置信度: {avg_conf:.1f}%\n"
+            f"⏱️ 推理: {t_ms:.0f} ms | 🛡️ 防御: {defense_str}\n"
+            f"🎯 阈值: {conf_threshold}"
         )
 
-    # 清理临时文件
-    if enable_defense and os.path.exists("temp_robust_defense.jpg"):
-        os.remove("temp_robust_defense.jpg")
-
-    return annotated_img_rgb, report
+    if enable_defense and os.path.exists("temp_defense.jpg"):
+        os.remove("temp_defense.jpg")
+    return annotated, report
 
 
 # ============================================================
-# Gradio UI
+# Tab 2: 双模型并排对比（无预处理，固定阈值 0.25）
+# ============================================================
+
+def compare_models(image):
+    if image is None:
+        return None, None, "⚠️ 请先上传无人机巡检图像。"
+
+    names = list(MODEL_REGISTRY.keys())
+    if len(names) < 2:
+        return None, None, "⚠️ 需要两个模型才能对比。"
+
+    results_imgs = []
+    report_lines = []
+
+    for name in names:
+        model = MODEL_REGISTRY[name]["model"]
+        start = time.time()
+        r = model.predict(source=image, conf=0.25, verbose=False)[0]
+        t_ms = (time.time() - start) * 1000
+        num = len(r.boxes) if r.boxes is not None else 0
+        confs = r.boxes.conf.cpu().numpy() if r.boxes is not None and r.boxes.conf is not None else []
+        avg = np.mean(confs) * 100 if len(confs) > 0 else 0
+
+        annotated = cv2.cvtColor(r.plot(), cv2.COLOR_BGR2RGB)
+        results_imgs.append(annotated)
+
+        report_lines.append(
+            f"**{name.split('(')[-1].replace(')','')}** | "
+            f"检出: **{num}** 处 | "
+            f"平均置信度: {avg:.1f}% | "
+            f"推理耗时: {t_ms:.0f} ms"
+        )
+
+    report = "\n\n".join(report_lines)
+    return results_imgs[0], results_imgs[1], report
+
+
+# ============================================================
+# 辅助
+# ============================================================
+
+def build_benchmark_table():
+    old = MODEL_BENCHMARK["best.pt (YOLO11s-seg 原版)"]
+    new = MODEL_BENCHMARK["best_improved.pt (YOLO11n-seg 改进)"]
+    rows = [
+        "| 指标 | best.pt (原版) | best_improved.pt (改进) |",
+        "|------|:---:|:---:|",
+        f"| 参数量 | {old['params']} | **{new['params']}** (↓73%) |",
+        f"| 模型大小 | {old['size']} | **{new['size']}** (↓70%) |",
+        f"| GFLOPs | {old['gflops']} | **{new['gflops']}** (↓71%) |",
+        f"| Box mAP@0.5 | {old['box_mAP50']} | **{new['box_mAP50']}** |",
+        f"| Seg mAP@0.5 | {old['seg_mAP50']} | **{new['seg_mAP50']}** |",
+        f"| Box mAP@0.5:0.95 | — | **{new.get('box_mAP50_95','—')}** |",
+        f"| Seg mAP@0.5:0.95 | — | **{new.get('seg_mAP50_95','—')}** |",
+    ]
+    return "\n".join(rows)
+
+
+# 训练产出图片路径
+TRAIN_DIR = "runs/segment/train_improved"
+
+def img_path(name):
+    p = os.path.join(TRAIN_DIR, name)
+    return p if os.path.exists(p) else None
+
+
+# ============================================================
+# UI
 # ============================================================
 
 def build_ui():
     model_choices = list(MODEL_REGISTRY.keys())
-    default_model = model_choices[0] if model_choices else ""
+    default_model = model_choices[-1] if model_choices else ""
 
     with gr.Blocks(title="光伏巡检系统 Pro v2.0") as demo:
         gr.Markdown("""
@@ -169,92 +217,124 @@ def build_ui():
         """)
 
         with gr.Tabs():
+            # ========== Tab 1: 巡检工作台 ==========
             with gr.Tab("🎯 智能巡检工作台"):
                 with gr.Row():
                     with gr.Column(scale=4):
-                        gr.Markdown("### 📥 数据输入")
-                        input_img = gr.Image(label="上传红外热成像图", type="filepath")
+                        gr.Markdown("### 📥 上传红外图像")
+                        input_img = gr.Image(label="红外热成像图", type="filepath")
 
                         with gr.Accordion("⚙️ 模型选择", open=True):
-                            model_dropdown = gr.Dropdown(
-                                choices=model_choices,
-                                value=default_model,
+                            model_dd = gr.Dropdown(
+                                choices=model_choices, value=default_model,
                                 label="推理引擎",
                             )
 
-                        with gr.Accordion("🛡️ 抗干扰防御设置", open=True):
-                            defense_enable = gr.Checkbox(
-                                label="启用抗干扰防御管线",
-                                value=True,
-                            )
+                        with gr.Accordion("🛡️ 抗干扰防御", open=True):
+                            defense_enable = gr.Checkbox(label="启用抗干扰防御管线", value=True)
                             with gr.Row():
-                                temp_norm_checkbox = gr.Checkbox(
-                                    label="温度归一化 (Z-Score)",
-                                    value=True,
-                                )
-                                clahe_checkbox = gr.Checkbox(
-                                    label="多尺度 CLAHE",
-                                    value=True,
-                                )
-                                denoise_checkbox = gr.Checkbox(
-                                    label="高斯去噪",
-                                    value=True,
-                                )
+                                cb_temp = gr.Checkbox(label="温度归一化", value=True)
+                                cb_clahe = gr.Checkbox(label="多尺度 CLAHE", value=True)
+                                cb_denoise = gr.Checkbox(label="高斯去噪 (已默认关闭)", value=False)
 
                         with gr.Accordion("🎯 检测设置", open=True):
-                            conf_slider = gr.Slider(
-                                minimum=0.1, maximum=0.9, value=0.25, step=0.05,
-                                label="置信度阈值",
-                            )
+                            conf_slider = gr.Slider(0.1, 0.9, 0.25, step=0.05, label="置信度阈值")
 
                         submit_btn = gr.Button("🚀 一键分析", variant="primary", size="lg")
 
                     with gr.Column(scale=5):
                         gr.Markdown("### 📊 诊断结果")
-                        output_img = gr.Image(label="AI 实例分割掩膜图")
-                        output_text = gr.Textbox(label="系统诊断报告", lines=8)
+                        output_img = gr.Image(label="检测结果")
+                        output_text = gr.Textbox(label="诊断报告", lines=8)
 
-            with gr.Tab("🖥️ 系统信息"):
-                model_info = ""
-                for name, entry in MODEL_REGISTRY.items():
-                    size_mb = os.path.getsize(entry["path"]) / (1024 * 1024)
-                    model_info += f"- **{name}**: {entry['type']} ({size_mb:.1f} MB)\n"
-                if not model_info:
-                    model_info = "无可用模型"
+                submit_btn.click(
+                    fn=detect_single,
+                    inputs=[input_img, conf_slider, model_dd, defense_enable,
+                            cb_temp, cb_clahe, cb_denoise],
+                    outputs=[output_img, output_text],
+                )
 
-                gr.Markdown(f"""
-                ### 当前系统状态
-
-                **可用模型:**
-                {model_info}
-
-                **抗干扰防御能力:**
-                - 自适应温度归一化 (消除不同时段/天气的温度偏差)
-                - 多尺度 CLAHE 对比度增强 (3×3 尺度组合)
-                - 高斯滤波去噪 (降低传感器噪声)
-
-                **边缘端部署:**
-                - 支持 ONNX / TensorRT / OpenVINO 导出
-                - 适配 Jetson Nano/Orin 系列边缘计算设备
+            # ========== Tab 2: 模型效果对比 ==========
+            with gr.Tab("📊 模型效果对比"):
+                gr.Markdown("""
+                ### 双模型并排对比
+                上传一张红外图像，查看 **best.pt (原版)** 与 **best_improved.pt (改进版)** 的识别效果对比。
+                > 使用默认阈值 0.25，不启用预处理。
                 """)
+                cmp_input = gr.Image(label="上传红外图像", type="filepath")
+                cmp_btn = gr.Button("🔍 开始对比", variant="primary")
 
-        # 事件绑定
-        submit_btn.click(
-            fn=detect_fault,
-            inputs=[
-                input_img, conf_slider, model_dropdown,
-                defense_enable, temp_norm_checkbox, clahe_checkbox, denoise_checkbox,
-            ],
-            outputs=[output_img, output_text],
-        )
+                with gr.Row():
+                    with gr.Column():
+                        gr.Markdown("#### best.pt (YOLO11s-seg 原版)")
+                        cmp_img1 = gr.Image(label="原版模型结果")
+                    with gr.Column():
+                        gr.Markdown("#### best_improved.pt (YOLO11n-seg 改进)")
+                        cmp_img2 = gr.Image(label="改进模型结果")
+
+                cmp_report = gr.Markdown()
+
+                cmp_btn.click(
+                    fn=compare_models,
+                    inputs=[cmp_input],
+                    outputs=[cmp_img1, cmp_img2, cmp_report],
+                )
+
+            # ========== Tab 3: 系统信息 ==========
+            with gr.Tab("🖥️ 系统信息"):
+                gr.Markdown("### 📊 模型指标对比\n" + build_benchmark_table())
+
+                gr.Markdown("---")
+                gr.Markdown("### 📈 新模型训练曲线")
+
+                # results.png —— 综合训练曲线
+                rp = img_path("results.png")
+                if rp:
+                    gr.Markdown("#### 训练损失 & 指标曲线 (results.png)")
+                    gr.Image(value=rp, label="训练过程")
+
+                # PR Curves
+                with gr.Row():
+                    bp = img_path("BoxPR_curve.png")
+                    mp = img_path("MaskPR_curve.png")
+                    if bp: gr.Image(value=bp, label="Box PR Curve")
+                    if mp: gr.Image(value=mp, label="Mask PR Curve")
+
+                # F1 Curves
+                with gr.Row():
+                    bf = img_path("BoxF1_curve.png")
+                    mf = img_path("MaskF1_curve.png")
+                    if bf: gr.Image(value=bf, label="Box F1 Curve")
+                    if mf: gr.Image(value=mf, label="Mask F1 Curve")
+
+                # Confusion Matrix
+                gr.Markdown("---")
+                gr.Markdown("### 🔢 混淆矩阵")
+                with gr.Row():
+                    cm = img_path("confusion_matrix.png")
+                    cmn = img_path("confusion_matrix_normalized.png")
+                    if cm: gr.Image(value=cm, label="Confusion Matrix")
+                    if cmn: gr.Image(value=cmn, label="Normalized")
+
+                # 验证批次可视化
+                gr.Markdown("---")
+                gr.Markdown("### 🏷️ 验证集预测可视化")
+
+                val_batches = []
+                for i in range(3):
+                    pred = img_path(f"val_batch{i}_pred.jpg")
+                    labels = img_path(f"val_batch{i}_labels.jpg")
+                    if pred and labels:
+                        val_batches.append((pred, labels))
+
+                for i, (pred, labels) in enumerate(val_batches):
+                    with gr.Row():
+                        gr.Image(value=labels, label=f"Batch {i} - Ground Truth")
+                        gr.Image(value=pred, label=f"Batch {i} - Predictions")
 
     return demo
 
 
 if __name__ == "__main__":
     demo = build_ui()
-    demo.launch(
-        share=False,
-        server_name="127.0.0.1",
-        server_port=7860,
-    )
+    demo.launch(share=False, server_name="127.0.0.1", server_port=7860)
